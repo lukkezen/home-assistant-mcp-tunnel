@@ -1,5 +1,5 @@
 name: MCP Tunnel Manager
-version: "0.1.4"
+version: "0.1.5"
 slug: mcp_tunnel_manager
 description: Manage multiple MCP tunnels from Home Assistant
 url: https://github.com/lukkezen/home-assistant-mcp-tunnel
@@ -19,6 +19,7 @@ schema:
       tunnel_id: str
       runtime_api_key: password
       mcp_server_url: url
+      mcp_protocol_mode: "list(auto|legacy)?"
       mcp_auth_type: "list(bearer|api_key|none)?"
       mcp_api_key: password?
       mcp_api_key_header: str?

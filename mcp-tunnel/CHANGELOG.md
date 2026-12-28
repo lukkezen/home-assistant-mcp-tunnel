@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5
+
+- Add optional per-tunnel legacy MCP discovery compatibility mode.
+- Normalize the specific HTTP 500 missing-session response to modern discovery into a fallback-compatible HTTP 400 / Method not found.
+- Keep existing tunnels in direct auto mode; preserve authentication and stream responses.
+
 ## 0.1.4
 
 - Add generic MCP Tunnel Manager branding for Home Assistant.

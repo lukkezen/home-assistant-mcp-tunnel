@@ -80,12 +80,39 @@ mcp_api_key: ""
 | `tunnel_id` | yes | OpenAI tunnel ID |
 | `runtime_api_key` | yes | OpenAI Runtime API Key for the tunnel |
 | `mcp_server_url` | yes | Streamable HTTP MCP endpoint |
+| `mcp_protocol_mode` | no | `auto` (default direct forwarding), or `legacy` (discovery fallback compatibility) |
 | `mcp_auth_type` | yes | `none`, `bearer`, or `api_key` |
 | `mcp_api_key` | bearer/api_key | MCP server token or API key; shown as a password field |
 | `mcp_api_key_header` | api_key | Header name for API-key auth, normally `X-API-Key` |
 | `custom_headers` | no | Optional additional static headers |
 | `discovery_headers` | no | Optional override for discovery/probing headers |
 | `log_level` | yes | `debug`, `info`, or `warn` |
+
+## Legacy MCP compatibility (opt-in)
+
+Some older stateful MCP servers (for example versions of Picnic MCP using
+protocol 2025-11-25) incorrectly return HTTP 500 with JSON-RPC error -32603
+and the message "Missing mcp-session-id header" when a modern client probes
+`server/discover` without a session. This can prevent protocol fallback.
+
+Enable the compatibility proxy on the affected tunnel only:
+
+```yaml
+mcp_protocol_mode: legacy
+```
+
+Leave all other tunnel settings (including URL and authentication) unchanged.
+Existing configurations without this field use `auto` and forward directly.
+
+The proxy listens on loopback only. It converts precisely this discovery
+failure into HTTP 400 and JSON-RPC Method not found (-32601), preserving the
+request ID, to let clients negotiate the older protocol. It does not claim
+modern MCP support or translate tool calls into sessions. Normal requests,
+session headers, SSE, and other errors pass through; no tool call is retried.
+A client must support legacy fallback for this workaround to succeed.
+
+If it does not help, switch back to `auto`. No changes to the MCP server,
+credentials or persisted application state are required.
 
 ## Authentication behavior
 

@@ -40,9 +40,9 @@ supervise_tunnel() {
 
     local name provider tunnel_id runtime_api_key mcp_server_url
     local mcp_auth_type mcp_api_key mcp_api_key_header custom_headers legacy_mcp_headers
-    local discovery_headers log_level safe_name health_port
+    local discovery_headers log_level safe_name health_port protocol_mode proxy_port effective_url proxy_dir=""
     local mcp_headers="" generated_auth_header=""
-    local tunnel_pid=""
+    local tunnel_pid="" proxy_pid=""
 
     name="$(jq -r '.name' <<<"$item_json")"
     provider="$(jq -r '.provider' <<<"$item_json")"
@@ -55,9 +55,11 @@ supervise_tunnel() {
     custom_headers="$(jq -r '.custom_headers // ""' <<<"$item_json")"
     legacy_mcp_headers="$(jq -r '.mcp_headers // ""' <<<"$item_json")"
     discovery_headers="$(jq -r '.discovery_headers // ""' <<<"$item_json")"
+    protocol_mode="$(jq -r '.mcp_protocol_mode // "auto"' <<<"$item_json")"
     log_level="$(jq -r '.log_level' <<<"$item_json")"
     safe_name="$(sanitize_name "$name")"
     health_port="$((8100 + index))"
+    effective_url="$mcp_server_url"
 
     if [[ "$provider" != "openai" ]]; then
         log_tunnel error "$name" "Unsupported provider: $provider"
@@ -78,6 +80,11 @@ supervise_tunnel() {
         log_tunnel error "$name" "mcp_server_url must use http:// or https://."
         return 1
     fi
+
+    case "$protocol_mode" in
+        auto|legacy) ;;
+        *) log_tunnel error "$name" "Unsupported MCP protocol mode: $protocol_mode"; return 1 ;;
+    esac
 
     if [[ -z "$mcp_auth_type" ]]; then
         if [[ -n "$mcp_api_key" ]]; then
@@ -131,21 +138,55 @@ supervise_tunnel() {
         mcp_headers="$(append_header "$generated_auth_header" "$custom_headers")"
     fi
 
+    stop_children() {
+        local pid
+        for pid in "$tunnel_pid" "$proxy_pid"; do
+            if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
+        done
+        for pid in "$tunnel_pid" "$proxy_pid"; do
+            if [[ -n "$pid" ]]; then wait "$pid" 2>/dev/null || true; fi
+        done
+        tunnel_pid=""
+        proxy_pid=""
+        if [[ -n "$proxy_dir" ]]; then rm -rf -- "$proxy_dir"; proxy_dir=""; fi
+    }
+
     cleanup_tunnel() {
-        if [[ -n "$tunnel_pid" ]] && kill -0 "$tunnel_pid" 2>/dev/null; then
-            kill -TERM "$tunnel_pid" 2>/dev/null || true
-            wait "$tunnel_pid" 2>/dev/null || true
-        fi
+        stop_children
         exit 0
     }
     trap cleanup_tunnel TERM INT
 
     while true; do
-        log_tunnel info "$name" "Starting OpenAI tunnel -> $mcp_server_url"
+        if [[ "$protocol_mode" == "legacy" ]]; then
+            log_tunnel info "$name" "Starting loopback legacy MCP discovery compatibility proxy"
+            proxy_dir="$(mktemp -d)"
+            LEGACY_UPSTREAM_URL="$mcp_server_url" LEGACY_PROXY_PORT=0 LEGACY_READY_FILE="$proxy_dir/port" node /legacy-compat.mjs &
+            proxy_pid=$!
+            local ready=false attempt
+            for attempt in {1..50}; do
+                if ! kill -0 "$proxy_pid" 2>/dev/null; then break; fi
+                if [[ -s "$proxy_dir/port" ]]; then ready=true; break; fi
+                sleep 0.1
+            done
+            if [[ "$ready" != "true" ]]; then
+                log_tunnel warning "$name" "Compatibility proxy failed to start; retrying."
+                stop_children
+                sleep "$RESTART_DELAY"
+                continue
+            fi
+            proxy_port="$(cat "$proxy_dir/port")"
+            if ! effective_url="$(LEGACY_UPSTREAM_URL="$mcp_server_url" LEGACY_PROXY_PORT="$proxy_port" node -e 'const url = new URL(process.env.LEGACY_UPSTREAM_URL); console.log("http://127.0.0.1:" + process.env.LEGACY_PROXY_PORT + url.pathname + url.search)')"; then
+                log_tunnel error "$name" "Invalid URL for legacy MCP compatibility."
+                stop_children
+                return 1
+            fi
+        fi
+        log_tunnel info "$name" "Starting OpenAI tunnel -> configured MCP endpoint"
 
         (
             export CONTROL_PLANE_TUNNEL_ID="$tunnel_id"
-            export MCP_SERVER_URL="$mcp_server_url"
+            export MCP_SERVER_URL="$effective_url"
             export MCP_STARTUP_WAIT_TIMEOUT="60s"
             export MCP_MAX_CONCURRENT_REQUESTS="20"
             export HEALTH_LISTEN_ADDR="127.0.0.1:${health_port}"
@@ -174,12 +215,16 @@ supervise_tunnel() {
         tunnel_pid="$!"
 
         set +e
-        wait "$tunnel_pid"
+        if [[ -n "$proxy_pid" ]]; then
+            wait -n "$tunnel_pid" "$proxy_pid"
+        else
+            wait "$tunnel_pid"
+        fi
         local status="$?"
         set -e
-        tunnel_pid=""
+        stop_children
 
-        log_tunnel warning "$name" "Tunnel exited with status $status; restarting in ${RESTART_DELAY}s."
+        log_tunnel warning "$name" "Tunnel or compatibility proxy exited with status $status; restarting in ${RESTART_DELAY}s."
         sleep "$RESTART_DELAY"
     done
 }

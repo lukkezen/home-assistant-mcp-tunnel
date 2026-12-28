@@ -14,7 +14,7 @@ tunnel provider is the official
 
 - Run multiple tunnels from one Home Assistant add-on.
 - Keep each tunnel independent: its own tunnel ID, runtime API key, MCP target,
-  headers, discovery headers, and log level.
+  headers, discovery headers, protocol compatibility mode, and log level.
 - Use the official upstream tunnel client without patching it.
 - Stay independent of any specific MCP server such as Postgram or MCPHub.
 - Keep the repository generic enough to add other tunnel providers later.
